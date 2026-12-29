@@ -183,7 +183,8 @@ async function inventory(q) {
       keep({ s: id, q: $('#find').value, sub, f: s.filters[filter]?.label });
       rows = s.rows.filter((r, i) => (!terms.length || terms.some((x) => text[i].includes(x))) && (!sub || r.subId === sub) && (filter < 0 || r.f.includes(filter)));
       if (sort) rows.sort((a, b) => sort.dir * nice.compare(String(plain(a.cells[sort.col])), String(plain(b.cells[sort.col]))));
-      $('#count').textContent = `${rows.length === s.rows.length ? plural(rows.length, 'row') : `${rows.length.toLocaleString()} of ${plural(s.rows.length, 'row')}`}${rows.length > MAX_ROWS ? `. The first ${MAX_ROWS} are shown: search to narrow down, or export them all` : ''}`;
+      const ids = new Set(rows.map((r) => r.id)).size;
+      $('#count').textContent = `${rows.length === s.rows.length ? plural(rows.length, 'row') : `${rows.length.toLocaleString()} of ${plural(s.rows.length, 'row')}`}${id === 'nics' && ids !== rows.length ? `, ${plural(ids, 'NIC')}` : ''}${rows.length > MAX_ROWS ? `. The first ${MAX_ROWS} are shown: search to narrow down, or export them all` : ''}`;
       const first = s.cols.indexOf('Rule') > 0 ? s.cols.indexOf('Rule') : s.cols.indexOf('Subnet') === 1 ? 1 : 0;
       const cell = (c, i, r) => `<td${typeof c === 'string' && c.length < 40 ? ' class="line"' : ''}>${i === first ? resource(c?.id || r.id, plain(c) || '(no name)') : cellHtml(c)}</td>`;
       $('#rows').innerHTML = rows.slice(0, MAX_ROWS).map((r) => `<tr>${r.cells.map((c, i) => cell(c, i, r)).join('')}</tr>`).join('') || `<tr><td class="empty" colspan="${s.cols.length}">Nothing found</td></tr>`;

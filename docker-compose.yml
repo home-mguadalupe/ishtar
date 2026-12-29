@@ -1,0 +1,39 @@
+name: ishtar
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    init: true
+    depends_on: [caddy]
+    environment:
+      ISHTAR_MASTER_KEY: ${ISHTAR_MASTER_KEY:-}
+      AUTO_SNAPSHOT_HOURS: ${AUTO_SNAPSHOT_HOURS:-}
+      SNAPSHOT_KEEP_DAYS: ${SNAPSHOT_KEEP_DAYS:-}
+      TRUST_PROXY: "1" # only Caddy can reach the app
+      CADDY_ADMIN_SOCKET: /run/caddy/admin.sock
+      CADDY_UPSTREAM: app:5558
+      HTTPS_PORT: ${HTTPS_PORT:-8443}
+    volumes:
+      - appdata:/app/data
+      - snapshots:/app/snapshots
+      - caddysock:/run/caddy
+  # HTTPS in front of the app, which configures it over a unix socket (lib/webaddress.js).
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: ["caddy", "run", "--resume"]
+    environment:
+      CADDY_ADMIN: unix//run/caddy/admin.sock|0666
+    ports: # not 443 and 80, so that it can run next to another web server
+      - "${HTTPS_PORT:-8443}:443"
+      - "${HTTP_PORT:-8080}:80"
+    volumes:
+      - caddysock:/run/caddy
+      - caddydata:/data
+      - caddyconfig:/config
+volumes:
+  appdata:
+  snapshots:
+  caddysock:
+  caddydata:
+  caddyconfig:

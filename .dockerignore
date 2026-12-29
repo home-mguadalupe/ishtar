@@ -1,0 +1,15 @@
+.git
+.gitignore
+.dockerignore
+.claude
+Dockerfile
+docker-compose.yml
+README.md
+node_modules
+data
+snapshots
+test
+.env
+.env.*
+*.key
+*.json.gz

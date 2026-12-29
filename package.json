@@ -1,0 +1,15 @@
+{
+  "name": "ishtar",
+  "version": "0.1.0",
+  "description": "Self-hosted, read-only web UI for Azure networks: Azure Firewall and NSG inventory, IP lookup, traffic check, security audit, compliance and change tracking",
+  "author": "home-mguadalupe",
+  "license": "MIT",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node scripts/demo.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=20" }
+}

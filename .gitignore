@@ -1,0 +1,19 @@
+# Secrets and the map of a real network: never in git
+data/
+snapshots/
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.crt
+*.csv
+*.json.gz
+snapshot*.json
+certs/*
+!certs/.gitkeep
+
+node_modules/
+*.log
+.claude/

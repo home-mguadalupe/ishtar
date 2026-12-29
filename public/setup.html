@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up · Ishtar</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='4' fill='%230063c6'/%3E%3Cpath fill='%23fff' d='M12.0 2.5L13.6 8.1L18.7 5.3L15.9 10.4L21.5 12.0L15.9 13.6L18.7 18.7L13.6 15.9L12.0 21.5L10.4 15.9L5.3 18.7L8.1 13.6L2.5 12.0L8.1 10.4L5.3 5.3L10.4 8.1Z'/%3E%3C/svg%3E">
+<script>
+  // Same theme as the app: the saved choice, else the OS setting.
+  {
+    let t;
+    try { t = localStorage.getItem('theme'); } catch {}
+    document.documentElement.dataset.theme = t || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  }
+</script>
+<link rel="preload" href="/assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/auth.css">
+</head>
+<body>
+<form id="setupForm">
+  <h1>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12.0 1.0L13.9 7.4L19.8 4.2L16.6 10.1L23.0 12.0L16.6 13.9L19.8 19.8L13.9 16.6L12.0 23.0L10.1 16.6L4.2 19.8L7.4 13.9L1.0 12.0L7.4 10.1L4.2 4.2L10.1 7.4Z"/></svg>
+    Ishtar
+  </h1>
+  <p class="intro">You are logged in with the temporary login. Create your own admin account:
+    the temporary login is removed then and you continue as the new admin.</p>
+  <label>User
+    <input name="user" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._@\-]*">
+  </label>
+  <label>Password
+    <input name="password" type="password" autocomplete="new-password" required minlength="12" aria-describedby="pwHint">
+  </label>
+  <label>Repeat password
+    <input name="password2" type="password" autocomplete="new-password" required minlength="12">
+  </label>
+  <p class="intro" id="pwHint">At least 12 characters.</p>
+  <label id="nameField" hidden>DNS name for Ishtar (optional)
+    <input name="name" placeholder="ishtar.example.lab" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="253" aria-describedby="nameHint">
+  </label>
+  <p class="intro" id="nameHint" hidden></p>
+  <p class="msg" id="msg" role="alert"></p>
+  <button type="submit" id="submitBtn">Create admin</button>
+</form>
+<div class="plan" aria-hidden="true"></div>
+<script>
+const form = document.getElementById('setupForm');
+const msg = document.getElementById('msg');
+const btn = document.getElementById('submitBtn');
+
+form.password.oninput = form.password2.oninput = () => form.password2.setCustomValidity(
+  form.password2.value && form.password2.value !== form.password.value ? 'The passwords do not match' : '');
+
+// Only when Ishtar manages HTTPS itself (Docker).
+fetch('/api/webaddress').then((r) => r.json()).then((w) => {
+  if (!w.managed) return;
+  form.elements.name.value = w.name || w.current.name || '';
+  document.getElementById('nameHint').textContent = `Your DNS server must point it to this server. ${
+    w.current.ip ? `https://${location.host} keeps working. ` : ''}You can change it later in Web address.`;
+  document.getElementById('nameField').hidden = document.getElementById('nameHint').hidden = false;
+}).catch(() => {});
+
+form.onsubmit = async (e) => {
+  e.preventDefault();
+  btn.disabled = true;
+  msg.textContent = '';
+  try {
+    const res = await fetch('/api/setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: form.user.value, password: form.password.value, name: form.elements.name.value }),
+    });
+    if (res.ok) return location.replace('/');
+    // The temporary session ended (restart, or someone else finished the setup).
+    if (res.status === 401 || res.status === 409) return location.replace('/login');
+    msg.textContent = (await res.json().catch(() => ({}))).error || res.statusText;
+  } catch {
+    msg.textContent = 'Cannot reach the server';
+  }
+  btn.disabled = false;
+};
+</script>
+</body>
+</html>

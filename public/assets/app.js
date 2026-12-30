@@ -32,11 +32,14 @@ const num = (n, cls = '') => `<td class="num ${n ? cls : 'zero'}">${n.toLocaleSt
 const head = (title, sub = '', btns = '') => `<div class="page-head"><div><h2>${title}</h2><div class="sub">${sub}</div></div><div class="btns">${btns}</div></div>`;
 const table = (label, cols, rows, empty = 'Nothing here') => `<div class="wrap" role="region" tabindex="0" aria-label="${esc(label)}"><table><thead><tr>${cols.map((c) => `<th scope="col"${c.startsWith('#') ? ' class="num"' : ''}>${esc(c.replace(/^#/, ''))}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td class="empty" colspan="${cols.length}">${empty}</td></tr>`}</tbody></table></div>`;
 const resource = (id, text) => (id ? `<button type="button" class="linkbtn" data-res="${esc(id)}">${esc(text)}</button>` : esc(text));
-const list = (v) => { const a = Array.isArray(v) ? v : [v]; return a.length > 6 ? `${esc(a.slice(0, 6).join(', '))} <span class="muted" title="${esc(a.join(', '))}">+${a.length - 6} more</span>` : esc(a.join(', ')); };
+// The first ones of a long list (of HTML), and a button for the others.
+const folded = (items, max = 6, between = ', ') => (items.length <= max ? items.join(between)
+  : `${items.slice(0, max).join(between)}<span hidden>${between}${items.slice(max).join(between)}</span> <button type="button" class="linkbtn more" data-more="+${items.length - max} more" aria-expanded="false">+${items.length - max} more</button>`);
+const list = (v) => folded((Array.isArray(v) ? v : [v]).map((x) => esc(x)));
 // A cell as the server sends it: text, a number, { t, id, ip, tone } or a list of them (lib/cells.js).
 const plain = (c) => (Array.isArray(c) ? c.map(plain).join(', ') : c && typeof c === 'object' ? c.t : c);
 const cellHtml = (c) => {
-  if (Array.isArray(c)) return c.length > 6 ? `${c.slice(0, 6).map(cellHtml).join(', ')} <span class="muted" title="${esc(plain(c))}">+${c.length - 6} more</span>` : c.map(cellHtml).join(', ');
+  if (Array.isArray(c)) return folded(c.map(cellHtml));
   if (c === 'Allow' || c === 'Deny') return `<span class="pill ${c === 'Allow' ? 'ok' : 'err'}">${c}</span>`;
   if (!c || typeof c !== 'object') return esc(c);
   if (c.id) return resource(c.id, c.t);
@@ -270,7 +273,7 @@ async function iplookup(q) {
       const fw = r.fwRules.filter(on), nsg = r.nsgRules.filter((x) => on(x) && (all || !x.isDefault)), routes = r.routes.filter((x) => all || !x.any);
       const act = (a) => `<span class="pill ${a === 'Deny' ? 'err' : 'ok'}">${esc(a)}</span>`;
       const hidden = r.fwRules.length - fw.length + r.nsgRules.length - nsg.length + r.routes.length - routes.length;
-      $('#out').innerHTML = `<section><h2>Where it is</h2>${table('Where it is', ['Kind', 'Name', 'Details', 'Subscription'], r.places.map((p) => `<tr><td>${esc(p.kind)}</td><td>${resource(p.id, p.name)}</td><td>${esc(p.detail)}</td><td>${esc(p.sub)}</td></tr>`), 'It is not configured anywhere in this snapshot')}</section>
+      $('#out').innerHTML = `<section><h2>Where it is</h2>${table('Where it is', ['Kind', 'Name', 'Details', 'Subscription'], r.places.map((p) => `<tr><td>${esc(p.kind)}</td><td>${resource(p.id, p.name)}</td><td>${list(p.detail)}</td><td>${esc(p.sub)}</td></tr>`), 'It is not configured anywhere in this snapshot')}</section>
         <section><h2>Firewall rules</h2>${table('Firewall rules', ['Policy', 'Rule', 'Action', 'Matches as', 'Source', 'Destination', 'Ports'], fw.map((x) => `<tr><td>${resource(x.id, x.policy)}</td><td>${esc(x.rule)}</td><td>${act(x.action)}</td><td>${flow(x)}</td><td>${list(x.src)}</td><td>${list(x.dst)}${x.translated ? `<br><small>to ${esc(x.translated)}</small>` : ''}</td><td>${esc(x.protocols.join('/'))} ${list(x.ports)}</td></tr>`), 'No rule')}</section>
         <section><h2>NSG rules</h2>${table('NSG rules', ['NSG', 'Rule', 'Direction', '#Priority', 'Action', 'Matches as', 'Source', 'Destination', 'Ports'], nsg.map((x) => `<tr><td>${resource(x.id, x.nsg)}${x.applies ? '<br><small class="muted">on its subnet or NIC</small>' : ''}</td><td>${esc(x.rule)}</td><td>${esc(x.direction)}</td><td class="num">${x.priority}</td><td>${act(x.action)}</td><td>${flow(x)}</td><td>${list(x.src)}</td><td>${list(x.dst)}</td><td>${esc(x.protocols.join('/'))} ${list(x.ports)}</td></tr>`), 'No rule')}</section>
         <section><h2>Routes</h2>${table('Routes', ['Route table', 'Route', 'Prefix', 'Next hop', '#Subnets'], routes.map((x) => `<tr><td>${resource(x.id, x.table)}</td><td>${esc(x.name)}</td><td class="mono">${esc(x.prefix)}</td><td>${esc(x.next)}</td>${num(x.subnets)}</tr>`), 'No route')}</section>`;
@@ -285,7 +288,7 @@ async function iplookup(q) {
 }
 
 // ---------- traffic check ----------
-const ruleLine = (x) => (x ? `<small>${esc([x.kind && `${x.kind} rule of ${x.policy}`, `priority ${x.priority}`, `${x.src.slice(0, 6).join(', ')} → ${x.dst.slice(0, 6).join(', ')}`, `${x.protocols.join('/').replace('*', 'any protocol')}, ${x.ports.includes('*') ? 'any port' : `port ${x.ports.slice(0, 8).join(', ')}`}`].filter(Boolean).join(' · '))}</small>` : '');
+const ruleLine = (x) => (x ? `<small>${[x.kind && esc(`${x.kind} rule of ${x.policy}`), esc(`priority ${x.priority}`), `${list(x.src)} → ${list(x.dst)}`, `${esc(x.protocols.join('/').replace('*', 'any protocol'))}, ${x.ports.includes('*') ? 'any port' : `port ${list(x.ports)}`}`].filter(Boolean).join(' · ')}</small>` : '');
 const mark = (used, match) => cellHtml(used ? { t: 'Used', tone: 'ok' } : match === null ? { t: 'May match', tone: 'warn' } : match ? 'Also matches' : 'No');
 // The rules and the route table behind a step, folded.
 const behind = (s) => `${s.rules?.length ? `<details class="behind"><summary>${plural(s.rules.length, 'rule')} ${s.stage === 'Azure Firewall' ? (s.rules.length === 1 ? 'that matches or may match' : 'that match or may match') : 'for this port'}</summary>${table(`Rules of ${s.name}`, ['Matches', 'Priority', 'Rule', 'Action', 'Source', 'Destination', 'Port'],
@@ -417,7 +420,7 @@ async function security(q) {
 }
 
 // ---------- changes ----------
-const changeTable = (l) => table('Changes', ['Severity', 'Change', 'What', 'Where', 'Details'], l.map((c) => `<tr><td>${sev(c.severity)}</td><td>${esc(c.kind[0].toUpperCase() + c.kind.slice(1))}</td><td>${esc(c.area)}</td><td>${c.kind === 'removed' ? esc(c.object) : resource(c.id, c.object)}</td><td>${c.fields.filter((f) => f.from || f.to).slice(0, 8).map((f) => `<span class="muted">${esc(f.name)}:</span> ${c.kind === 'changed' ? `<del>${esc(f.from || 'none')}</del> → <ins>${esc(f.to || 'none')}</ins>` : esc(f.to ?? f.from)}`).join('<br>')}</td></tr>`), 'Nothing that matters for security');
+const changeTable = (l) => table('Changes', ['Severity', 'Change', 'What', 'Where', 'Details'], l.map((c) => `<tr><td>${sev(c.severity)}</td><td>${esc(c.kind[0].toUpperCase() + c.kind.slice(1))}</td><td>${esc(c.area)}</td><td>${c.kind === 'removed' ? esc(c.object) : resource(c.id, c.object)}</td><td>${folded(c.fields.filter((f) => f.from || f.to).map((f) => `<span class="muted">${esc(f.name)}:</span> ${c.kind === 'changed' ? `<del>${esc(f.from || 'none')}</del> → <ins>${esc(f.to || 'none')}</ins>` : esc(f.to ?? f.from)}`), 8, '<br>')}</td></tr>`), 'Nothing that matters for security');
 async function changes() {
   const l = await get(`${base()}/changes`);
   return () => {
@@ -579,6 +582,13 @@ async function show() {
 document.addEventListener('click', (e) => {
   const r = e.target.closest('[data-res]');
   if (r) openResource(r.dataset.res);
+  const more = e.target.closest('[data-more]');
+  if (more) {
+    const rest = more.previousElementSibling;
+    rest.hidden = !rest.hidden;
+    more.setAttribute('aria-expanded', !rest.hidden);
+    more.textContent = rest.hidden ? more.dataset.more : 'Show less';
+  }
   if (e.target.closest('[data-back]')) { trail.pop(); openResource(trail.at(-1), true); }
   if (e.target.closest('[data-close]')) e.target.closest('dialog').close();
 });

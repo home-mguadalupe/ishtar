@@ -73,6 +73,227 @@ test('peering is not transitive', () => {
   assert.notEqual(r.verdict, 'allow');
 });
 
+// ---------- the way back, and what is on the way ----------
+const steps = (r, way) => r.steps.filter((s) => s.way === way).map((s) => `${s.stage} ${s.name} ${s.verdict} ${s.text}`).join('\n');
+const routesOf = (s, name) => find(s, name).properties.routes;
+const peerOf = (s, vnet, name) => find(s, vnet).properties.virtualNetworkPeerings.find((p) => p.name === name).properties;
+const allowRule = (name, src, dst, port = '443') => ({ name, properties: { priority: 100, access: 'Allow', direction: 'Inbound', protocol: '*', sourceAddressPrefix: src, destinationAddressPrefix: dst, sourcePortRange: '*', destinationPortRange: port } });
+const openWeb = (s) => { find(s, 'nsg-prod-web').properties.securityRules = [allowRule('open', '*', '*', '*')]; };
+const fwAllows = (s, ...rules) => { s.ruleCollectionGroups.push({ id: 'g', name: 'extra', policyId: find(s, 'afwp-hub').id, properties: { priority: 50, ruleCollections: [{ name: 'c', priority: 1, action: { type: 'Allow' }, rules }] } }); };
+const netRule = (name, src, dst, port = '443') => ({ ruleType: 'NetworkRule', name, sourceAddresses: [src], destinationAddresses: [dst], ipProtocols: ['Any'], destinationPorts: [port] });
+const clone = (s, name, to, change) => {
+  const x = JSON.parse(JSON.stringify(find(s, name)).replaceAll(name, to));
+  change?.(x.properties, x);
+  s.resources.push(x);
+  return x;
+};
+
+test('from on-premises, the answer has to come back through the same firewall', () => {
+  const both = model(openWeb);
+  assert.equal(go('172.16.4.4', '10.10.1.10', 'tcp', 443, both).verdict, 'allow');
+  assert.match(steps(go('172.16.4.4', '10.10.1.10', 'tcp', 443, both), 'back'), /Azure Firewall afw-hub allow/);
+  // GatewaySubnet goes straight to the VNet, but the subnet answers through the firewall.
+  const answer = model((s) => { openWeb(s); find(s, 'rt-gateway').properties.routes = []; });
+  const r = go('172.16.4.4', '10.10.1.10', 'tcp', 443, answer);
+  assert.equal(r.verdict, 'deny');
+  assert.match(steps(r, 'back'), /Asymmetric route afw-hub deny/);
+  assert.equal(go('172.16.4.4', '10.10.1.10', 'udp', 443, answer).verdict, 'unknown');
+  // The other way round: only the connection goes through the firewall.
+  const there = model((s) => { openWeb(s); routesOf(s, 'rt-prod')[1].properties = { addressPrefix: '172.16.0.0/12', nextHopType: 'VirtualNetworkGateway' }; });
+  const o = go('172.16.4.4', '10.10.1.10', 'tcp', 443, there);
+  assert.equal(o.verdict, 'unknown');
+  assert.match(steps(o, 'back'), /Asymmetric route afw-hub unknown/);
+});
+
+test('to on-premises, the answer has to come back through the same firewall', () => {
+  const r = go('10.10.2.10', '172.16.5.10', 'tcp', 21, model((s) => { find(s, 'rt-gateway').properties.routes = []; }));
+  assert.equal(r.verdict, 'unknown');
+  assert.match(steps(r, 'back'), /comes back without it/);
+});
+
+test('an answer without a route is blocked', () => {
+  const none = (s) => { openWeb(s); routesOf(s, 'rt-prod')[1].properties = { addressPrefix: '172.16.0.0/12', nextHopType: 'None' }; };
+  const r = go('172.16.4.4', '10.10.1.10', 'tcp', 443, model(none));
+  assert.equal(r.verdict, 'deny');
+  assert.match(steps(r, 'back'), /There is no route to 172\.16\.4\.4/);
+  assert.ok(!steps(r, 'there').includes('deny'));
+  // The rules of the NSG are not asked about the answer: it has state.
+  assert.ok(!/NSG/.test(steps(r, 'back')));
+});
+
+test('when the firewall puts its own address as the source, the answer comes back to it', () => {
+  const direct = (s) => { openWeb(s); routesOf(s, 'rt-prod')[1].properties = { addressPrefix: '172.16.0.0/12', nextHopType: 'VirtualNetworkGateway' }; };
+  const snat = (value) => model((s) => { direct(s); find(s, 'afwp-hub').properties.snat = value; });
+  const at = (x) => go('172.16.4.4', '10.10.1.10', 'tcp', 443, x).verdict;
+  assert.equal(at(snat({ privateRanges: ['255.255.255.255/32'] })), 'allow');
+  assert.equal(at(snat({ privateRanges: ['IANAPrivateRanges'] })), 'unknown');
+  // An application rule always does.
+  const app = model((s) => { direct(s); s.ruleCollectionGroups = []; fwAllows(s, { ruleType: 'ApplicationRule', name: 'app', sourceAddresses: ['*'], targetFqdns: ['*'], protocols: [{ protocolType: 'Https', port: 443 }] }); });
+  assert.equal(at(app), 'allow');
+  // DNAT too, although the subnet sends everything to the firewall.
+  assert.equal(go('192.0.2.1', '198.51.100.10', 'tcp', 443, model(openWeb)).verdict, 'allow');
+});
+
+test('a public IP on a NIC whose subnet answers through a firewall', () => {
+  const x = model((s) => { find(s, 'vnet-dev').properties.subnets[0].properties.routeTable = { id: find(s, 'rt-prod').id }; });
+  const r = go('192.0.2.1', '198.51.100.40', 'tcp', 443, x);
+  assert.equal(r.verdict, 'deny');
+  assert.match(steps(r, 'back'), /Asymmetric route afw-hub deny/);
+});
+
+test('VPN and ExpressRoute in one VNet are both kept', () => {
+  const er = (s) => { openWeb(s); clone(s, 'vgw-hub', 'ergw-hub', (p) => { p.gatewayType = 'ExpressRoute'; }); };
+  const x = model(er);
+  assert.deepEqual(x.vnets.find((v) => v.name === 'vnet-hub').gateways.map((g) => g.name).sort(), ['ergw-hub', 'vgw-hub']);
+  const r = go('172.16.4.4', '10.10.1.10', 'tcp', 443, x);
+  assert.equal(r.verdict, 'allow'); // the static route of the VPN is still there
+  assert.deepEqual(r.ways.map((w) => w.kind).sort(), ['ExpressRoute', 'Vpn']);
+  assert.ok(r.notes.some((n) => /Parallel ways/.test(n)));
+  assert.equal(go('10.10.2.10', '172.16.5.10', 'tcp', 21, x).ways.length, 2);
+  // What only ExpressRoute can know is not known.
+  assert.equal(go('172.20.0.4', '10.10.1.10', 'tcp', 443, model((s) => { er(s); find(s, 'rt-gateway').properties.routes = []; find(s, 'rt-prod').properties = { routes: [], disableBgpRoutePropagation: false }; })).verdict, 'unknown');
+});
+
+test('a learned route could win over a wider user route', () => {
+  const x = (bgp, off) => model((s) => { openWeb(s); find(s, 'vgw-hub').properties.enableBgp = bgp; find(s, 'rt-prod').properties.disableBgpRoutePropagation = off; });
+  const at = (on) => go('10.10.2.10', '172.16.5.10', 'tcp', 21, on);
+  assert.equal(at(x(true, true)).verdict, 'allow');
+  // The /16 of the VPN wins over the /12 of the table and goes past the firewall, but the answer does not.
+  assert.match(steps(at(x(false, false)), 'back'), /Asymmetric route afw-hub deny/);
+  const same = model((s) => { find(s, 'vgw-hub').properties.enableBgp = true; find(s, 'rt-prod').properties.disableBgpRoutePropagation = false; routesOf(s, 'rt-prod')[1].properties.addressPrefix = '172.16.0.0/16'; });
+  assert.equal(at(same).verdict, 'unknown');
+  assert.match(text(at(same)), /One more specific than 172\.16\.0\.0\/16 would win/);
+  assert.equal(go('10.10.1.10', '10.10.2.10', 'tcp', 1433, x(true, false)).verdict, 'allow');
+});
+
+test('a route of the gateway never wins over a VNet or peering', () => {
+  const x = model((s) => { find(s, 'lgw-hq').properties.localNetworkAddressSpace.addressPrefixes.push('10.20.1.0/24', '10.10.2.0/24'); });
+  assert.equal(go('10.10.1.10', '10.10.2.10', 'tcp', 1433, x).verdict, 'allow');
+});
+
+test('from spoke to spoke, the peering has to allow forwarded traffic', () => {
+  const spokes = (change) => model((s) => {
+    openWeb(s);
+    find(s, 'vnet-dev').properties.subnets[0].properties.routeTable = { id: find(s, 'rt-prod').id };
+    fwAllows(s, netRule('spokes', '10.0.0.0/8', '10.0.0.0/8'));
+    change?.(s);
+  });
+  const at = (x) => go('10.10.1.10', '10.20.1.10', 'tcp', 443, x);
+  // The default route of the table takes away the system route that drops 10.0.0.0/8.
+  assert.equal(at(spokes()).verdict, 'allow');
+  assert.deepEqual(at(spokes()).hops.there.map((h) => h.name), ['vnet-prod', 'afw-hub', 'vnet-dev']);
+  assert.deepEqual(at(spokes()).hops.back.map((h) => h.name), ['vnet-dev', 'afw-hub', 'vnet-prod']);
+  const there = at(spokes((s) => { peerOf(s, 'vnet-dev', 'dev-to-hub').allowForwardedTraffic = false; }));
+  assert.equal(there.verdict, 'deny');
+  assert.match(steps(there, 'there'), /Peering dev-to-hub deny/);
+  const back = at(spokes((s) => { peerOf(s, 'vnet-prod', 'prod-to-hub').allowForwardedTraffic = false; }));
+  assert.equal(back.verdict, 'deny');
+  assert.match(steps(back, 'back'), /Peering prod-to-hub deny/);
+  // The hub only gets what starts in the spoke.
+  assert.equal(at(spokes((s) => { peerOf(s, 'vnet-hub', 'hub-to-prod').allowForwardedTraffic = false; })).verdict, 'allow');
+  // With the address of the firewall as the source it is not forwarded traffic.
+  assert.equal(at(spokes((s) => { peerOf(s, 'vnet-dev', 'dev-to-hub').allowForwardedTraffic = false; find(s, 'afwp-hub').properties.snat = { privateRanges: ['255.255.255.255/32'] }; })).verdict, 'allow');
+});
+
+// The firewall of the hub replaced by a VM at another address.
+const withNva = (forwarding, change) => model((s) => {
+  openWeb(s);
+  find(s, 'vnet-hub').properties.subnets.push({ id: `${find(s, 'vnet-hub').id}/subnets/snet-nva`, name: 'snet-nva', properties: { addressPrefix: '10.0.3.0/24' } });
+  clone(s, 'nic-web02', 'nic-nva', (p) => { p.enableIPForwarding = forwarding; p.ipConfigurations[0].properties = { privateIPAddress: '10.0.3.4', subnet: { id: `${find(s, 'vnet-hub').id}/subnets/snet-nva` } }; });
+  for (const t of ['rt-prod', 'rt-gateway']) for (const r of routesOf(s, t)) r.properties.nextHopIpAddress = '10.0.3.4';
+  change?.(s);
+});
+
+test('an appliance needs IP forwarding on its NIC, and its rules are not known', () => {
+  const off = go('172.16.4.4', '10.10.1.10', 'tcp', 443, withNva(false));
+  assert.equal(off.verdict, 'deny');
+  assert.match(text(off), /IP forwarding is off/);
+  assert.equal(go('172.16.4.4', '10.10.1.10', 'tcp', 443, withNva(true)).verdict, 'unknown');
+  // It may put its own address as the source, so an NSG that only refuses the original one decides nothing.
+  const nsg = withNva(true, (s) => { find(s, 'nsg-prod-web').properties.securityRules = [allowRule('nva', '10.0.3.4', '*'), { ...allowRule('no', '*', '*', '*'), properties: { ...allowRule('no', '*', '*', '*').properties, priority: 200, access: 'Deny' } }]; });
+  const r = go('172.16.4.4', '10.10.1.10', 'tcp', 443, nsg);
+  assert.equal(r.verdict, 'unknown');
+  assert.match(text(r), /nsg-prod-web unknown/);
+});
+
+test('more than one appliance on the way, and circles', () => {
+  // The firewall sends what is for prod on to the VM of the hub.
+  const two = (more) => withNva(true, (s) => {
+    for (const t of ['rt-prod', 'rt-gateway']) for (const r of routesOf(s, t)) r.properties.nextHopIpAddress = '10.0.1.4';
+    clone(s, 'rt-gateway', 'rt-fw', (p) => { p.routes = [{ name: 'on', properties: { addressPrefix: '10.10.0.0/16', nextHopType: 'VirtualAppliance', nextHopIpAddress: '10.0.3.4' } }]; });
+    find(s, 'vnet-hub').properties.subnets.find((x) => x.name === 'AzureFirewallSubnet').properties.routeTable = { id: find(s, 'rt-fw').id };
+    more?.(s);
+  });
+  const r = go('172.16.4.4', '10.10.1.10', 'tcp', 443, two());
+  assert.deepEqual(r.hops.there.map((h) => h.name), ['172.16.4.4', 'vgw-hub', 'afw-hub', 'vm-web02', 'vnet-prod']);
+  assert.equal(r.verdict, 'unknown');
+  const circle = two((s) => { find(s, 'vnet-hub').properties.subnets.find((x) => x.name === 'snet-nva').properties.routeTable = { id: find(s, 'rt-gateway').id }; });
+  assert.match(text(go('172.16.4.4', '10.10.1.10', 'tcp', 443, circle)), /round in circles/);
+  // Two Azure Firewalls, all of it known.
+  const pair = model((s) => {
+    openWeb(s);
+    const hub = find(s, 'vnet-hub').properties.subnets, id = find(s, 'vnet-hub').id;
+    hub.push({ id: `${id}/subnets/Second`, name: 'Second', properties: { addressPrefix: '10.0.4.0/26' } });
+    clone(s, 'afw-hub', 'afw-two', (p) => { p.ipConfigurations = [{ properties: { privateIPAddress: '10.0.4.4', subnet: { id: `${id}/subnets/Second` } } }]; });
+    const table = (name, prefix) => { clone(s, 'rt-gateway', name, (p) => { p.disableBgpRoutePropagation = false; p.routes = [{ name: 'on', properties: { addressPrefix: prefix, nextHopType: 'VirtualAppliance', nextHopIpAddress: '10.0.4.4' } }]; }); return { id: find(s, name).id }; };
+    hub.find((x) => x.name === 'AzureFirewallSubnet').properties.routeTable = table('rt-one', '10.10.0.0/16');
+    routesOf(s, 'rt-prod')[1].properties.nextHopIpAddress = '10.0.4.4';
+    hub.at(-1).properties.routeTable = { id: clone(s, 'rt-gateway', 'rt-two', (p) => { p.routes = [{ name: 'on', properties: { addressPrefix: '172.16.0.0/16', nextHopType: 'VirtualAppliance', nextHopIpAddress: '10.0.1.4' } }]; }).id };
+  });
+  const p = go('172.16.4.4', '10.10.1.10', 'tcp', 443, pair);
+  assert.equal(p.verdict, 'allow', text(p));
+  assert.deepEqual(p.hops.back.map((h) => h.name), ['vnet-prod', 'afw-two', 'afw-hub', 'vgw-hub', '172.16.4.4']);
+});
+
+test('a next hop without a direct way to it', () => {
+  const x = model((s) => { routesOf(s, 'rt-prod')[0].properties.nextHopIpAddress = '10.77.0.4'; });
+  assert.match(text(go('10.10.1.10', '8.8.8.8', 'tcp', 443, x)), /has no direct way to that address/);
+});
+
+test('the same address in several VNets', () => {
+  const twin = (s) => {
+    clone(s, 'vnet-prod', 'vnet-twin', (p) => { p.virtualNetworkPeerings = []; });
+    clone(s, 'nic-sql01', 'nic-twin', (p) => { p.ipConfigurations[0].properties.subnet.id = p.ipConfigurations[0].properties.subnet.id.replace('vnet-prod', 'vnet-twin'); });
+  };
+  // Only one of the two can be reached, and that one decides.
+  const one = go('10.10.1.10', '10.10.2.10', 'tcp', 1433, model(twin));
+  assert.equal(one.verdict, 'allow');
+  assert.equal(one.total, 2);
+  assert.deepEqual(one.paths.map((p) => p.verdict), ['allow', 'deny']);
+  assert.match(text(one.paths[1]), /It goes to vnet-prod, which has the same addresses/);
+  // As the source, either can be meant.
+  const r = check(model(twin), [{ source: '10.10.2.10', destination: '172.16.5.10', protocol: 'tcp', port: 21 }]);
+  assert.equal(r.results[0].verdict, 'unknown');
+  assert.deepEqual(r.results[0].paths.map((p) => p.verdict).sort(), ['allow', 'deny']);
+  assert.match(r.summary, /2 of 2\./);
+});
+
+test('a network as the end on premises', () => {
+  const x = model(openWeb);
+  assert.equal(go('172.16.4.0/24', '10.10.1.10', 'tcp', 443, x).verdict, 'allow');
+  assert.equal(go('172.16.4.4/32', '10.10.1.10', 'tcp', 443, x).verdict, 'allow');
+  // The IP group of the rule and the route of the VPN have only a part of it.
+  const r = go('172.16.0.0/15', '10.10.1.10', 'tcp', 443, x);
+  assert.equal(r.verdict, 'unknown');
+  assert.match(text(r), /afw-hub unknown May match .*onprem-to-web/);
+  assert.match(steps(r, 'back'), /Whether the gateway has a route to 172\.16\.0\.0\/15/);
+  const part = model((s) => { openWeb(s); routesOf(s, 'rt-prod').push({ name: 'hole', properties: { addressPrefix: '172.16.4.128/25', nextHopType: 'None' } }); });
+  assert.match(steps(go('172.16.4.0/24', '10.10.1.10', 'tcp', 443, part), 'back'), /172\.16\.4\.128\/25, a part of 172\.16\.4\.0\/24, goes to None/);
+  assert.equal(go('172.16.4.0/24', '10.10.1.10', 'tcp', 443, part).verdict, 'unknown');
+  assert.equal(go('10.10.2.10', '172.16.5.0/24', 'tcp', 21).verdict, 'unknown'); // the rule is for one address
+  assert.equal(go('10.10.2.10', '172.16.5.0/24', 'tcp', 445).verdict, 'deny');
+  for (const [a, b] of [['10.10.0.0/16', '172.16.4.4'], ['172.16.4.0/24', '172.16.5.0/24'], ['172.0.0.0/8', '10.10.1.10'], ['172.16.4.0/40', '10.10.1.10'], ['198.51.100.0/24', '10.10.1.10']]) assert.throws(() => go(a, b, 'tcp', 443, x), { status: 400 });
+});
+
+test('every rule for the port and the whole route table come with the steps', () => {
+  const r = go('10.10.1.10', '10.10.2.10', 'tcp', 1433);
+  const inbound = r.steps.find((s) => /^NSG inbound/.test(s.stage));
+  assert.deepEqual(inbound.rules.slice(0, 3).map((x) => [x.name, x.hit, x.used]), [['Allow-Web-SQL', true, true], ['Allow-Web1-SQL', true, false], ['Deny-All', true, false]]);
+  const table = r.steps.find((s) => s.stage === 'Route').routes;
+  assert.ok(table[0].used && table[0].prefix === '10.10.0.0/16');
+  assert.ok(table.some((x) => x.name === 'default' && x.match && !x.used) && table.some((x) => x.name === 'to-onprem' && !x.match));
+});
+
 test('the VirtualNetwork tag includes the routes of the subnet', () => {
   // With 0.0.0.0/0 in the route table and no Deny-All, AllowVnetInBound lets in anything.
   const open = model((s) => { find(s, 'nsg-prod-web').properties.securityRules = []; });

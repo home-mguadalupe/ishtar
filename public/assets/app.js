@@ -285,13 +285,65 @@ async function iplookup(q) {
 }
 
 // ---------- traffic check ----------
+const ruleLine = (x) => (x ? `<small>${esc([x.kind && `${x.kind} rule of ${x.policy}`, `priority ${x.priority}`, `${x.src.slice(0, 6).join(', ')} → ${x.dst.slice(0, 6).join(', ')}`, `${x.protocols.join('/').replace('*', 'any protocol')}, ${x.ports.includes('*') ? 'any port' : `port ${x.ports.slice(0, 8).join(', ')}`}`].filter(Boolean).join(' · '))}</small>` : '');
+const mark = (used, match) => cellHtml(used ? { t: 'Used', tone: 'ok' } : match === null ? { t: 'May match', tone: 'warn' } : match ? 'Also matches' : 'No');
+// The rules and the route table behind a step, folded.
+const behind = (s) => `${s.rules?.length ? `<details class="behind"><summary>${plural(s.rules.length, 'rule')} for this port</summary>${table(`Rules of ${s.name}`, ['Matches', 'Priority', 'Rule', 'Action', 'Source', 'Destination', 'Port'],
+    s.rules.map((x) => `<tr${x.used ? ' class="used"' : ''}><td>${mark(x.used, x.hit)}</td><td>${esc(x.priority)}</td><td>${esc(x.name)}</td><td>${cellHtml(x.action)}</td><td>${list(x.src)}</td><td>${list(x.dst)}</td><td>${list(x.ports)}</td></tr>`))}</details>` : ''}${
+  s.routes?.length ? `<details class="behind"><summary>Routes of ${esc(s.at)}</summary>${table(`Routes of ${s.at}`, ['Matches', 'Prefix', 'Next hop', 'From', 'Name'],
+    s.routes.map((x) => `<tr${x.used ? ' class="used"' : ''}><td>${mark(x.used, x.match)}</td><td>${esc(x.prefix)}</td><td>${esc(x.next)}</td><td>${esc({ User: 'Route table', Gateway: 'Gateway', System: 'Azure' }[x.source])}</td><td>${esc(x.name)}</td></tr>`))}</details>` : ''}`;
+const WORD = { allow: 'Allowed', deny: 'Blocked', unknown: 'Not known' };
+const ICON = { allow: '✓', deny: '✕', unknown: '?', info: '' };
+const icon = (v) => `<span class="vi vi-${v}"${v === 'info' ? ' aria-hidden="true"' : ` role="img" aria-label="${WORD[v]}"`}>${ICON[v]}</span>`;
+const worstOf = (l) => ['deny', 'unknown', 'allow'].find((v) => l.some((s) => s.verdict === v)) || 'info';
+
+// One direction as a line of stations. What decides at a station is written under it.
+function track(x, way) {
+  const back = way === 'back', hops = x.hops[way], steps = x.steps.filter((s) => s.way === way);
+  const end = (e, h) => `${e.vnet ? `<strong>${e.name ? resource(e.id, e.name) : esc(e.ip)}</strong>${e.name ? `<span class="ip">${esc(e.ip)}</span>` : ''}<span class="sub">${resource(e.vnetId, e.vnet)} / ${esc(e.subnet)}</span>` : `<strong>${esc(e.ip)}</strong><span class="sub">${esc(h?.kind === 'VNet' ? '' : h?.kind || '')}</span>`}`;
+  const [first, last] = back ? [x.ends.dst, x.ends.src] : [x.ends.src, x.ends.dst];
+  const arrived = back ? !steps.some((s) => s.verdict === 'deny') && hops.length > 1 : x.reached;
+  const stations = hops.map((h, i) => {
+    const here = steps.filter((s) => s.hop === i && s.verdict !== 'info');
+    const body = i === 0 ? end(first, h) : arrived && i === hops.length - 1 ? end(last, h)
+      : h.kind === 'Gateway' && x.ways.length ? `<strong>${x.ways.map((w) => resource(w.id, w.name)).join('<br>')}</strong><span class="sub">${esc(x.ways.length)} gateways, either one</span>`
+        : `<strong>${resource(h.id, h.name)}</strong><span class="sub">${esc(h.kind)}</span>`;
+    return { state: worstOf(here), body };
+  });
+  if (!arrived) stations.push({ state: 'off', body: `${end(last)}<span class="sub">Not reached</span>` });
+  return `<ol class="track${back ? ' back' : ''}" aria-label="${back ? 'The answer' : 'The connection'}">${stations.map((s) => `<li class="st st-${s.state}">${s.state === 'off' ? '<span class="vi vi-off" aria-hidden="true"></span>' : icon(s.state)}<div>${s.body}</div></li>`).join('')}</ol>`;
+}
+
+// The verdict in a sentence or, when it is not allowed, every reason for it.
+function because(x, sameWay) {
+  if (x.verdict !== 'allow') return `<ul class="why">${x.steps.filter((s) => s.verdict === x.verdict).map((s) => `<li>${icon(s.verdict)}<div><b>${s.way === 'back' ? 'On the way back, ' : ''}${s.way === 'back' ? esc(s.stage.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())) : esc(s.stage)}</b> ${s.id ? resource(s.id, s.name) : esc(s.name)}<br>${esc(s.text)}</div></li>`).join('')}</ul>`;
+  const by = x.steps.filter((s) => s.way === 'there' && s.verdict === 'allow' && s.rule).map((s) => `${resource(s.id, s.name)} by rule <b>${esc(s.rule.name)}</b>`);
+  return `<p class="because">${by.length ? `Let through by ${by.join(', then ')}.` : 'Nothing on the way filters it.'}${x.hops.back.length ? ` The answer comes back ${sameWay ? 'the same way' : 'another way'}.` : ''}</p>`;
+}
+
+function trafficPath(x) {
+  const key = (h) => (h.kind === 'Gateway' ? 'Gateway' : `${h.kind} ${h.name}`);
+  const sameWay = x.hops.back.length > 0 && x.hops.there.map(key).join('|') === x.hops.back.map(key).reverse().join('|');
+  // Both ends are on the line already, unless there is something to say about them.
+  const shown = (s) => s.verdict !== 'info' || !/^(Source|Destination)$/.test(s.stage) || (s.stage === 'Destination' && !(x.ends.dst.vnet && x.ends.dst.name));
+  const part = (title, way) => {
+    const l = x.steps.filter((s) => s.way === way && shown(s));
+    return l.length ? `<section class="checks"><h4>${title}</h4><ol>${l.map((s) => `<li>${icon(s.verdict)}<div><b>${esc(s.stage)}</b> ${s.id ? resource(s.id, s.name) : esc(s.name)}<div class="what">${esc(s.text)}</div>${ruleLine(s.rule)}${behind(s)}</div></li>`).join('')}</ol></section>` : '';
+  };
+  const notes = x.notes.filter((n) => !(x.ways.length && /^Parallel ways:/.test(n)));
+  return `<div class="result">${because(x, sameWay)}
+    <div class="tracks">${x.hops.back.length && !sameWay ? `<p class="turn">The connection</p>${track(x, 'there')}<p class="turn">The answer</p>${track(x, 'back')}` : track(x, 'there')}</div>
+    ${x.ways.length ? `<div class="vways"><b>Either gateway can carry it</b><ul>${x.ways.map((w) => `<li>${resource(w.id, w.name)} (${esc(w.kind === 'Vpn' ? 'VPN' : w.kind)}) ${esc(w.detail)}</li>`).join('')}</ul><p>The routes on both sides decide. For the same prefix, ExpressRoute goes before VPN.</p></div>` : ''}
+    <details class="all"><summary>Every check, there and back</summary><div class="sides">${part('The connection', 'there')}${part('The answer', 'back')}</div></details>
+    ${notes.length ? `<ul class="vnotes">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}</div>`;
+}
 async function trafficView(q) {
   return () => {
-    const row = (c = {}) => `<div class="trow"><input name="source" aria-label="Source IP" placeholder="Source IP" required value="${esc(c.source)}" spellcheck="false"><input name="destination" aria-label="Destination IP or name" placeholder="Destination IP or name" required value="${esc(c.destination)}" spellcheck="false">
+    const row = (c = {}) => `<div class="trow"><input name="source" aria-label="Source IP, or a network outside Azure" placeholder="Source IP or outside network" required value="${esc(c.source)}" spellcheck="false"><input name="destination" aria-label="Destination IP or name, or a network outside Azure" placeholder="Destination IP, name or outside network" required value="${esc(c.destination)}" spellcheck="false">
       <select name="protocol" aria-label="Protocol">${['tcp', 'udp', 'icmp'].map((p) => `<option value="${p}"${c.protocol === p ? ' selected' : ''}>${p === 'icmp' ? 'Ping' : p.toUpperCase()}</option>`).join('')}</select>
       <input name="port" aria-label="Port" placeholder="Port" inputmode="numeric" value="${esc(c.port)}"${c.protocol === 'icmp' ? ' disabled' : ' required'}><button type="button" class="ghost icon-btn" data-del aria-label="Remove this connection">×</button></div>`;
     const start = (q.get('c') || '').split(';').filter(Boolean).map((x) => { const [source, destination, protocol, port] = x.split(','); return { source, destination, protocol, port }; });
-    main.innerHTML = `<div class="view"><section>${head('Traffic check', 'Follows a connection through NSGs, routes, peerings and Azure Firewall, from the newest snapshot. Nothing is sent to Azure.')}
+    main.innerHTML = `<div class="view"><section>${head('Traffic check', 'Follows a connection there and back through NSGs, routes, peerings and Azure Firewall, from the newest snapshot. Nothing is sent to Azure.')}
       <form id="f" style="display:block"><div id="conns">${(start.length ? start : [{}]).map(row).join('')}</div><div class="formbtns"><button type="submit" class="primary">Check</button><button type="button" id="add">Add a connection</button></div></form>
       <div class="msg err" role="alert" id="terr"></div></section><section id="res" hidden></section></div>`;
     const f = $('#f'), conns = $('#conns');
@@ -305,13 +357,12 @@ async function trafficView(q) {
       $('#terr').textContent = '';
       try {
         const r = await busy($('[type=submit]', f), () => api('POST', '/api/traffic', { tenant: tenant().id, connections }));
-        const WORD = { allow: 'Allowed', deny: 'Blocked', unknown: 'Not known' };
-        const rule = (x) => (x ? `<small>${esc([x.kind && `${x.kind} rule of ${x.policy}`, `priority ${x.priority}`, `${x.src.slice(0, 6).join(', ')} → ${x.dst.slice(0, 6).join(', ')}`, `${x.protocols.join('/').replace('*', 'any protocol')}, ${x.ports.includes('*') ? 'any port' : `port ${x.ports.slice(0, 8).join(', ')}`}`].filter(Boolean).join(' · '))}</small>` : '');
+        const many = r.results.length > 1;
+        const title = (x) => { const [ends, port] = x.title.split(/, (?=[^,]*$)/); return `<span class="vends">${esc(ends).replace(' -&#62; ', ' <span class="to">to</span> ')}</span><span class="vport">${esc(port)}</span>`; };
         $('#res').hidden = false;
-        $('#res').innerHTML = `<div class="head"><h2>Result</h2><button type="button" id="copy">Copy as text</button></div>${r.results.map((x) => `<article class="verdict"><h3><strong class="v-${x.verdict}">${WORD[x.verdict]}</strong>${esc(x.title)}</h3>
-          <ol class="path">${x.steps.map((s) => `<li class="s-${s.verdict}"><b>${esc(s.stage)}</b> ${s.id ? resource(s.id, s.name) : esc(s.name)}<br>${esc(s.text)}${rule(s.rule)}</li>`).join('')}</ol>
-          ${x.notes.length ? `<ul class="vnotes">${x.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}</article>`).join('')}
-          <p class="muted">From the snapshot of ${time(r.checkedAt)}. Security admin rules of Virtual Network Manager, the firewall of the machine itself and routes learned over BGP are not part of it.</p>`;
+        $('#res').innerHTML = `<div class="head"><h2>Result</h2><button type="button" id="copy">Copy as text</button></div>${r.results.map((x) => `<details class="verdict is-${x.verdict}"${many && x.verdict === 'allow' ? '' : ' open'}><summary>${icon(x.verdict)}<strong class="v-${x.verdict}">${WORD[x.verdict]}</strong>${title(x)}</summary>
+          ${x.paths.length ? `<p class="vlead">${esc(x.notes[0])}${x.total > x.paths.length ? ` The first ${x.paths.length} are shown.` : ''}</p>${x.paths.map((p, i) => `<details class="vpath"${i ? '' : ' open'}><summary><strong class="v-${p.verdict}">${WORD[p.verdict]}</strong> ${esc(p.from)} <span class="to">to</span> ${esc(p.to)}</summary>${trafficPath(p)}</details>`).join('')}` : trafficPath(x)}</details>`).join('')}
+          <p class="muted">From the snapshot of ${time(r.checkedAt)}. NSGs and Azure Firewall let the answer through when they saw the connection, so only its routes are checked. Security admin rules of Virtual Network Manager, the firewall of the machine itself and routes learned over BGP are not part of it.</p>`;
         say(r.results.map((x) => `${x.title}: ${WORD[x.verdict]}`).join('. '));
         $('#copy').onclick = async (ev) => {
           const done = await copyText(r.summary);

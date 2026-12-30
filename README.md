@@ -11,7 +11,7 @@ Plain Node.js, no dependencies, no build step, no database.
 | Inventory | NICs with the ports they open to the Internet, subnets with their free IPs, VNets, peerings, routes, NSGs and their rules, application security groups, public IPs, private endpoints, NAT gateways, Azure Firewalls with their rules, policies and IP groups, load balancers, application gateways, VPN. Filters, search, sort, CSV. A click on a name shows what it is connected to and the rules that apply |
 | Network map | Each VNet with its subnets, their NSG, their way out and the machines inside |
 | IP lookup | Where an address is, and the firewall rules, NSG rules and routes for it, through IP groups |
-| Traffic check | Follows a connection through NSGs, routes, peerings, DNAT and Azure Firewall, and names the rule that allows or blocks it |
+| Traffic check | Follows a connection there and back through NSGs, routes, peerings, DNAT and Azure Firewall, and names the rule or route that allows or blocks it. One end can be a whole network outside Azure |
 | Security | Checks with the reason and the fix for each finding |
 | Changes | Every snapshot compared with the one before it |
 | Compliance | CIS Azure Foundations (networking) and PCI DSS |
@@ -80,11 +80,17 @@ Back up `data/` (accounts, connections, key) and `snapshots/`. A snapshot is a m
 It answers **Not known** instead of guessing when a rule that may match depends on one of these:
 
 - the addresses of service tags such as `Storage`, and of FQDNs, web categories and FQDN tags
-- routes learned over BGP (ExpressRoute, VPN) and those of virtual WAN hubs
+- routes learned over BGP (ExpressRoute, VPN) and those of virtual WAN hubs, also when one could win over a wider route of a route table
 - the rules of appliances that are not Azure Firewall, and what is behind load balancers and application gateways
 
-These are not looked at: security admin rules of Virtual Network Manager, the firewall inside a machine, threat
-intelligence and IDPS. For a definitive answer on one machine, use *IP flow verify* and *Next hop* in Network Watcher.
+The answer counts too. When it has no route, or gets to an Azure Firewall that did not see the TCP connection start, the
+connection is **Blocked**. When the connection goes through a firewall and the answer does not, it is **Not known**. NSGs and
+firewalls keep state, so their rules are not applied to the answer. When an address is in several VNets, every combination is
+checked, and the result is only certain when they agree.
+
+These are not looked at: the NSGs of an appliance on the way, security admin rules of Virtual Network Manager, the firewall
+inside a machine, threat intelligence and IDPS. For a definitive answer on one machine, use *IP flow verify* and *Next hop* in
+Network Watcher.
 
 ## Tests
 

@@ -154,6 +154,38 @@ test('VPN and ExpressRoute in one VNet are both kept', () => {
   assert.equal(go('172.20.0.4', '10.10.1.10', 'tcp', 443, model((s) => { er(s); find(s, 'rt-gateway').properties.routes = []; find(s, 'rt-prod').properties = { routes: [], disableBgpRoutePropagation: false }; })).verdict, 'unknown');
 });
 
+test('the connection of the gateway that carries it', () => {
+  const kinds = (r, way) => r.hops[way].map((h) => h.kind);
+  const names = (r) => r.links.map((l) => l.name).sort();
+  const site = (s, n, prefixes, change) => {
+    clone(s, 'lgw-hq', `lgw-${n}`, (p) => { p.localNetworkAddressSpace.addressPrefixes = prefixes; });
+    clone(s, 'cn-hq', `cn-${n}`, (p) => { p.localNetworkGateway2.id = find(s, `lgw-${n}`).id; change?.(p); });
+  };
+  const out = (x) => go('10.10.2.10', '172.16.5.10', 'tcp', 21, x), into = (x) => go('172.16.4.4', '10.10.1.10', 'tcp', 443, x);
+  const one = out(model());
+  assert.deepEqual(kinds(one, 'there').slice(-3), ['Gateway', 'Connection', 'On-premises']);
+  assert.deepEqual(kinds(one, 'back').slice(0, 3), ['On-premises', 'Connection', 'Gateway']);
+  assert.ok(one.links[0].sure && one.links[0].name === 'cn-hq' && /^lgw-hq/.test(one.links[0].far));
+  const came = into(model(openWeb));
+  assert.equal(came.verdict, 'allow');
+  assert.deepEqual(kinds(came, 'there').slice(0, 3), ['On-premises', 'Connection', 'Gateway']);
+  assert.deepEqual(kinds(came, 'back').slice(-3), ['Gateway', 'Connection', 'On-premises']);
+  // The longest remote network decides; the same one twice is either.
+  assert.deepEqual(names(out(model((s) => { site(s, 'far', ['192.168.0.0/16']); site(s, 'near', ['172.16.5.0/24']); }))), ['cn-near']);
+  assert.deepEqual(names(out(model((s) => site(s, 'twin', ['172.16.0.0/16'])))), ['cn-hq', 'cn-twin']);
+  // BGP could bring a longer one.
+  const bgp = out(model((s) => site(s, 'bgp', ['10.99.0.1/32'], (p) => { p.enableBgp = true; })));
+  assert.deepEqual(names(bgp), ['cn-bgp', 'cn-hq']);
+  assert.ok(bgp.links.every((l) => !l.sure));
+  // The route table sends it to the gateway, which has no connection for it.
+  const none = go('172.20.0.4', '10.10.1.10', 'tcp', 443, model((s) => { openWeb(s); fwAllows(s, netRule('any', '*', '*')); }));
+  assert.equal(none.verdict, 'unknown');
+  assert.match(text(none), /No connection of vgw-hub has 172\.20\.0\.4/);
+  const clients = go('172.20.0.4', '10.10.1.10', 'tcp', 443, model((s) => { openWeb(s); find(s, 'vgw-hub').properties.vpnClientConfiguration = { vpnClientAddressPool: { addressPrefixes: ['172.20.0.0/24'] } }; }));
+  assert.equal(clients.links[0].kind, 'Point-to-site');
+  assert.match(text(out(model((s) => { find(s, 'cn-hq').properties.connectionStatus = 'NotConnected'; }))), /was NotConnected in the snapshot/);
+});
+
 test('a learned route could win over a wider user route', () => {
   const x = (bgp, off) => model((s) => { openWeb(s); find(s, 'vgw-hub').properties.enableBgp = bgp; find(s, 'rt-prod').properties.disableBgpRoutePropagation = off; });
   const at = (on) => go('10.10.2.10', '172.16.5.10', 'tcp', 21, on);
@@ -225,7 +257,7 @@ test('more than one appliance on the way, and circles', () => {
     more?.(s);
   });
   const r = go('172.16.4.4', '10.10.1.10', 'tcp', 443, two());
-  assert.deepEqual(r.hops.there.map((h) => h.name), ['172.16.4.4', 'vgw-hub', 'afw-hub', 'vm-web02', 'vnet-prod']);
+  assert.deepEqual(r.hops.there.map((h) => h.name), ['172.16.4.4', 'cn-hq', 'vgw-hub', 'afw-hub', 'vm-web02', 'vnet-prod']);
   assert.equal(r.verdict, 'unknown');
   const circle = two((s) => { find(s, 'vnet-hub').properties.subnets.find((x) => x.name === 'snet-nva').properties.routeTable = { id: find(s, 'rt-gateway').id }; });
   assert.match(text(go('172.16.4.4', '10.10.1.10', 'tcp', 443, circle)), /round in circles/);
@@ -242,7 +274,7 @@ test('more than one appliance on the way, and circles', () => {
   });
   const p = go('172.16.4.4', '10.10.1.10', 'tcp', 443, pair);
   assert.equal(p.verdict, 'allow', text(p));
-  assert.deepEqual(p.hops.back.map((h) => h.name), ['vnet-prod', 'afw-two', 'afw-hub', 'vgw-hub', '172.16.4.4']);
+  assert.deepEqual(p.hops.back.map((h) => h.name), ['vnet-prod', 'afw-two', 'afw-hub', 'vgw-hub', 'cn-hq', '172.16.4.4']);
 });
 
 test('a next hop without a direct way to it', () => {

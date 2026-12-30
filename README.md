@@ -11,7 +11,7 @@ Plain Node.js, no dependencies, no build step, no database.
 | Inventory | NICs with the ports they open to the Internet, subnets with their free IPs, VNets, peerings, routes, NSGs and their rules, application security groups, public IPs, private endpoints, NAT gateways, Azure Firewalls with their rules, policies and IP groups, load balancers, application gateways, VPN. Filters, search, sort, CSV. A click on a name shows what it is connected to and the rules that apply |
 | Network map | Each VNet with its subnets, their NSG, their way out and the machines inside |
 | IP lookup | Where an address is, and the firewall rules, NSG rules and routes for it, through IP groups |
-| Traffic check | Follows a connection there and back through NSGs, routes, peerings, DNAT and Azure Firewall, and names the rule or route that allows or blocks it. One end can be a whole network outside Azure |
+| Traffic check | Follows a connection there and back through NSGs, routes, peerings, DNAT and Azure Firewall, and names the rule or route that allows or blocks it, and the VPN or ExpressRoute connection it takes. One end can be a whole network outside Azure |
 | Security | Checks with the reason and the fix for each finding |
 | Changes | Every snapshot compared with the one before it |
 | Compliance | CIS Azure Foundations (networking) and PCI DSS |

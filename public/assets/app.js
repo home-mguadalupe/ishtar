@@ -307,7 +307,8 @@ function track(x, way) {
     const here = steps.filter((s) => s.hop === i && s.verdict !== 'info');
     const body = i === 0 ? end(first, h) : arrived && i === hops.length - 1 ? end(last, h)
       : h.kind === 'Gateway' && x.ways.length ? `<strong>${x.ways.map((w) => resource(w.id, w.name)).join('<br>')}</strong><span class="sub">${esc(x.ways.length)} gateways, either one</span>`
-        : `<strong>${resource(h.id, h.name)}</strong><span class="sub">${esc(h.kind)}</span>`;
+        : h.kind === 'Connection' ? `<strong>${x.links.map((l) => resource(l.id, l.name)).join('<br>')}</strong><span class="sub">${x.links.length > 1 ? `${x.links.length} connections, one of them` : 'Connection'}</span>`
+          : `<strong>${resource(h.id, h.name)}</strong><span class="sub">${esc(h.kind)}</span>`;
     return { state: worstOf(here), body };
   });
   if (!arrived) stations.push({ state: 'off', body: `${end(last)}<span class="sub">Not reached</span>` });
@@ -334,6 +335,7 @@ function trafficPath(x) {
   return `<div class="result">${because(x, sameWay)}
     <div class="tracks">${x.hops.back.length && !sameWay ? `<p class="turn">The connection</p>${track(x, 'there')}<p class="turn">The answer</p>${track(x, 'back')}` : track(x, 'there')}</div>
     ${x.ways.length ? `<div class="vways"><b>Either gateway can carry it</b><ul>${x.ways.map((w) => `<li>${resource(w.id, w.name)} (${esc(w.kind === 'Vpn' ? 'VPN' : w.kind)}) ${esc(w.detail)}</li>`).join('')}</ul><p>The routes on both sides decide. For the same prefix, ExpressRoute goes before VPN.</p></div>` : ''}
+    ${x.links.length ? `<div class="vways"><b>${x.links[0].sure ? 'The connection that carries it' : x.links.length > 1 ? 'One of these connections carries it' : 'The only connection that can carry it'}</b><ul>${x.links.map((l) => `<li>${resource(l.id, l.name)} (${esc(l.kind)}) ${l.status && !/^unknown$/i.test(l.status) ? `${cellHtml({ t: l.status, tone: /^connected$/i.test(l.status) ? 'ok' : 'err' })} ` : ''}of ${resource(l.gatewayId, l.gateway)}${l.far ? ` to ${esc(l.far)}` : ''}: ${esc(l.detail)}</li>`).join('')}</ul></div>` : ''}
     <details class="all"><summary>Every check, there and back</summary><div class="sides">${part('The connection', 'there')}${part('The answer', 'back')}</div></details>
     ${notes.length ? `<ul class="vnotes">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}</div>`;
 }

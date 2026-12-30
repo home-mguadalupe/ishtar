@@ -288,7 +288,7 @@ async function iplookup(q) {
 const ruleLine = (x) => (x ? `<small>${esc([x.kind && `${x.kind} rule of ${x.policy}`, `priority ${x.priority}`, `${x.src.slice(0, 6).join(', ')} → ${x.dst.slice(0, 6).join(', ')}`, `${x.protocols.join('/').replace('*', 'any protocol')}, ${x.ports.includes('*') ? 'any port' : `port ${x.ports.slice(0, 8).join(', ')}`}`].filter(Boolean).join(' · '))}</small>` : '');
 const mark = (used, match) => cellHtml(used ? { t: 'Used', tone: 'ok' } : match === null ? { t: 'May match', tone: 'warn' } : match ? 'Also matches' : 'No');
 // The rules and the route table behind a step, folded.
-const behind = (s) => `${s.rules?.length ? `<details class="behind"><summary>${plural(s.rules.length, 'rule')} for this port</summary>${table(`Rules of ${s.name}`, ['Matches', 'Priority', 'Rule', 'Action', 'Source', 'Destination', 'Port'],
+const behind = (s) => `${s.rules?.length ? `<details class="behind"><summary>${plural(s.rules.length, 'rule')} ${s.stage === 'Azure Firewall' ? (s.rules.length === 1 ? 'that matches or may match' : 'that match or may match') : 'for this port'}</summary>${table(`Rules of ${s.name}`, ['Matches', 'Priority', 'Rule', 'Action', 'Source', 'Destination', 'Port'],
     s.rules.map((x) => `<tr${x.used ? ' class="used"' : ''}><td>${mark(x.used, x.hit)}</td><td>${esc(x.priority)}</td><td>${esc(x.name)}</td><td>${cellHtml(x.action)}</td><td>${list(x.src)}</td><td>${list(x.dst)}</td><td>${list(x.ports)}</td></tr>`))}</details>` : ''}${
   s.routes?.length ? `<details class="behind"><summary>Routes of ${esc(s.at)}</summary>${table(`Routes of ${s.at}`, ['Matches', 'Prefix', 'Next hop', 'From', 'Name'],
     s.routes.map((x) => `<tr${x.used ? ' class="used"' : ''}><td>${mark(x.used, x.match)}</td><td>${esc(x.prefix)}</td><td>${esc(x.next)}</td><td>${esc({ User: 'Route table', Gateway: 'Gateway', System: 'Azure' }[x.source])}</td><td>${esc(x.name)}</td></tr>`))}</details>` : ''}`;
@@ -296,6 +296,9 @@ const WORD = { allow: 'Allowed', deny: 'Blocked', unknown: 'Not known' };
 const ICON = { allow: '✓', deny: '✕', unknown: '?', info: '' };
 const icon = (v) => `<span class="vi vi-${v}"${v === 'info' ? ' aria-hidden="true"' : ` role="img" aria-label="${WORD[v]}"`}>${ICON[v]}</span>`;
 const worstOf = (l) => ['deny', 'unknown', 'allow'].find((v) => l.some((s) => s.verdict === v)) || 'info';
+
+// What the rules of a firewall say, in a few words.
+const ruling = (s) => (s.verdict === 'unknown' ? (s.rules?.length ? 'A rule may match' : 'Rules not known') : s.rule ? `${s.verdict === 'allow' ? 'Allowed' : 'Denied'} by ${s.rule.name}` : 'No rule matches');
 
 // One direction as a line of stations. What decides at a station is written under it.
 function track(x, way) {
@@ -308,7 +311,7 @@ function track(x, way) {
     const body = i === 0 ? end(first, h) : arrived && i === hops.length - 1 ? end(last, h)
       : h.kind === 'Gateway' && x.ways.length ? `<strong>${x.ways.map((w) => resource(w.id, w.name)).join('<br>')}</strong><span class="sub">${esc(x.ways.length)} gateways, either one</span>`
         : h.kind === 'Connection' ? `<strong>${x.links.map((l) => resource(l.id, l.name)).join('<br>')}</strong><span class="sub">${x.links.length > 1 ? `${x.links.length} connections, one of them` : 'Connection'}</span>`
-          : `<strong>${resource(h.id, h.name)}</strong><span class="sub">${esc(h.kind)}</span>`;
+          : `<strong>${resource(h.id, h.name)}</strong><span class="sub">${esc(h.kind)}</span>${back ? '' : here.filter((s) => s.stage === 'Azure Firewall' || s.stage === 'DNAT').map((s) => `<span class="sub">${esc(ruling(s))}</span>`).join('')}`;
     return { state: worstOf(here), body };
   });
   if (!arrived) stations.push({ state: 'off', body: `${end(last)}<span class="sub">Not reached</span>` });
@@ -317,7 +320,7 @@ function track(x, way) {
 
 // The verdict in a sentence or, when it is not allowed, every reason for it.
 function because(x, sameWay) {
-  if (x.verdict !== 'allow') return `<ul class="why">${x.steps.filter((s) => s.verdict === x.verdict).map((s) => `<li>${icon(s.verdict)}<div><b>${s.way === 'back' ? 'On the way back, ' : ''}${s.way === 'back' ? esc(s.stage.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())) : esc(s.stage)}</b> ${s.id ? resource(s.id, s.name) : esc(s.name)}<br>${esc(s.text)}</div></li>`).join('')}</ul>`;
+  if (x.verdict !== 'allow') return `<ul class="why">${x.steps.filter((s) => s.verdict === x.verdict).map((s) => `<li>${icon(s.verdict)}<div><b>${s.way === 'back' ? 'On the way back, ' : ''}${s.way === 'back' ? esc(s.stage.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())) : esc(s.stage)}</b> ${s.id ? resource(s.id, s.name) : esc(s.name)}<br>${esc(s.text)}${ruleLine(s.rule)}${behind({ ...s, routes: null })}</div></li>`).join('')}</ul>`;
   const by = x.steps.filter((s) => s.way === 'there' && s.verdict === 'allow' && s.rule).map((s) => `${resource(s.id, s.name)} by rule <b>${esc(s.rule.name)}</b>`);
   return `<p class="because">${by.length ? `Let through by ${by.join(', then ')}.` : 'Nothing on the way filters it.'}${x.hops.back.length ? ` The answer comes back ${sameWay ? 'the same way' : 'another way'}.` : ''}</p>`;
 }

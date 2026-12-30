@@ -491,3 +491,30 @@ test('waits when told to, explains errors, and keeps the token to Azure', async 
   assert.ok(!sent.some((u) => u.includes('evil')));
   assert.ok(SUB.hub);
 });
+
+test('to the Internet, the firewall says which rules match or may match', () => {
+  const at = (r) => r.steps.find((s) => s.stage === 'Azure Firewall');
+  const out = model((s) => fwAllows(s, netRule('out', '10.10.1.0/24', '*')));
+  const yes = at(go('10.10.1.10', '8.8.8.8', 'tcp', 443, out));
+  assert.equal(yes.verdict, 'allow');
+  assert.deepEqual([yes.rules[0].name, yes.rules[0].hit, yes.rules[0].used], ['extra › c › out', true, true]);
+  const no = at(go('10.10.1.10', '8.8.8.8', 'tcp', 80));
+  assert.equal(no.verdict, 'deny');
+  assert.deepEqual(no.rules, []);
+  assert.match(no.text, /No rule matches/);
+  const maybe = at(go('10.10.1.10', '8.8.8.8', 'tcp', 443));
+  assert.equal(maybe.verdict, 'unknown');
+  assert.ok(maybe.rules.length && maybe.rules.every((x) => x.hit === null));
+  assert.match(maybe.text, /May match .*Otherwise it is denied\. .*check the name/);
+});
+
+test('to a public IP of the snapshot through a firewall, its rules are asked too', () => {
+  const no = go('10.10.1.10', '198.51.100.40', 'tcp', 80);
+  assert.equal(no.verdict, 'deny');
+  assert.match(text(no), /Azure Firewall afw-hub deny No rule matches/);
+  const yes = go('10.10.1.10', '198.51.100.40', 'tcp', 443, model((s) => fwAllows(s, netRule('out', '10.10.1.0/24', '*'))));
+  assert.equal(yes.verdict, 'unknown'); // what comes after the firewall is not followed
+  assert.match(text(yes), /Azure Firewall afw-hub allow Allowed by extra › c › out/);
+  // The public IP of the firewall itself is not judged by its outbound rules.
+  assert.equal(go('10.10.1.10', '198.51.100.10', 'tcp', 80).verdict, 'unknown');
+});
